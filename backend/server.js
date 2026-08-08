@@ -5,6 +5,7 @@
 
 const express = require('express');
 const cors    = require('cors');
+const path    = require('path');
 const { initDB } = require('./db');
 
 const PORT = process.env.PORT || 3001;
@@ -27,7 +28,11 @@ async function start() {
   }
 
   const app = express();
-  app.use(cors({ origin: ['http://localhost:5173', 'http://127.0.0.1:5173'] }));
+  app.use(cors({
+    origin: process.env.RENDER_EXTERNAL_URL
+      ? [process.env.RENDER_EXTERNAL_URL]
+      : ['http://localhost:5173', 'http://127.0.0.1:5173'],
+  }));
   app.use(express.json());
 
   // ════════════════════════════════════════════════════════════════════════
@@ -252,6 +257,14 @@ async function start() {
     db.prepare('DELETE FROM invoice_items WHERE invoice_id = ?').run(id);
     db.prepare('DELETE FROM invoices WHERE id = ?').run(id);
     send(res, { message: 'Invoice deleted.' });
+  });
+
+  // ── Serve React frontend in production ──────────────────────────────────
+  const distPath = path.join(__dirname, '..', 'dist');
+  app.use(express.static(distPath));
+  // SPA catch-all: any non-API route serves index.html
+  app.get('*', (req, res) => {
+    res.sendFile(path.join(distPath, 'index.html'));
   });
 
   // ── Start listening ─────────────────────────────────────────────────────

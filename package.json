@@ -8,7 +8,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "server": "node backend/server.js",
-    "start": "concurrently \"npm run server\" \"npm run dev\""
+    "start": "concurrently \"npm run server\" \"npm run dev\"",
+    "render-build": "npm install && cd backend && npm install && cd .. && npm run build",
+    "render-start": "node backend/server.js"
   },
   "dependencies": {
     "react": "^18.3.1",
