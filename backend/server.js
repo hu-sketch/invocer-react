@@ -3,10 +3,13 @@
  * Uses sql.js (pure WebAssembly SQLite) – no native compilation required.
  */
 
+require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') });
+
 const express = require('express');
 const cors    = require('cors');
 const path    = require('path');
 const { initDB } = require('./db');
+const { generateOTP, storeOTP, verifyOTP, generateToken, validateToken, sendSMS } = require('./otp');
 
 const PORT = process.env.PORT || 3001;
 
@@ -51,18 +54,52 @@ async function start() {
     send(res, { username: user.username, name: user.name });
   });
 
+  // POST /api/auth/send-otp
+  app.post('/api/auth/send-otp', async (req, res) => {
+    const { phone } = req.body;
+    if (!phone || !/^\d{10}$/.test(phone)) return err(res, 'Enter a valid 10-digit phone number.');
+
+    try {
+      const otp = generateOTP();
+      storeOTP(phone, otp);
+      await sendSMS(phone, otp);
+      send(res, { message: 'OTP sent successfully.' });
+    } catch (e) {
+      err(res, e.message);
+    }
+  });
+
+  // POST /api/auth/verify-otp
+  app.post('/api/auth/verify-otp', (req, res) => {
+    const { phone, otp } = req.body;
+    if (!phone || !otp) return err(res, 'Phone and OTP are required.');
+
+    try {
+      verifyOTP(phone, otp);
+      const token = generateToken(phone);
+      send(res, { message: 'Phone verified successfully.', otpToken: token });
+    } catch (e) {
+      err(res, e.message);
+    }
+  });
+
   // POST /api/auth/register
   app.post('/api/auth/register', (req, res) => {
-    const { username, password, name, phone } = req.body;
+    const { username, password, name, phone, otpToken } = req.body;
     if (!username || !password) return err(res, 'Username and password required.');
     if (password.length < 4)   return err(res, 'Password must be at least 4 characters.');
-    if (phone && !/^\d{10}$/.test(phone)) return err(res, 'Enter a valid 10-digit phone number.');
+    if (!phone || !/^\d{10}$/.test(phone)) return err(res, 'A verified phone number is required.');
+
+    // Verify OTP token
+    if (!otpToken || !validateToken(otpToken, phone)) {
+      return err(res, 'Phone number not verified. Please complete OTP verification.', 403);
+    }
 
     const exists = db.prepare('SELECT id FROM users WHERE username = ?').get(username);
     if (exists) return err(res, 'Username already exists.', 409);
 
     db.prepare('INSERT INTO users (username, password, name, phone) VALUES (?, ?, ?, ?)')
-      .run(username, password, name || '', phone || '');
+      .run(username, password, name || '', phone);
 
     send(res, { message: 'Account created successfully.' }, 201);
   });
@@ -81,14 +118,41 @@ async function start() {
     send(res, { message: 'Password updated successfully.' });
   });
 
-  // PUT /api/auth/reset-password  (forgot-password – no old password required)
+  // POST /api/auth/forgot-send-otp  (verify username+phone match, then send OTP)
+  app.post('/api/auth/forgot-send-otp', async (req, res) => {
+    const { username, phone } = req.body;
+    if (!username || !phone) return err(res, 'Username and phone number are required.');
+    if (!/^\d{10}$/.test(phone)) return err(res, 'Enter a valid 10-digit phone number.');
+
+    const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+    if (!user) return err(res, 'Username not found.', 404);
+    if (user.phone !== phone) return err(res, 'Phone number does not match the account.', 403);
+
+    try {
+      const otp = generateOTP();
+      storeOTP(phone, otp);
+      await sendSMS(phone, otp);
+      send(res, { message: 'OTP sent successfully.' });
+    } catch (e) {
+      err(res, e.message);
+    }
+  });
+
+  // PUT /api/auth/reset-password  (forgot-password – requires OTP verification)
   app.put('/api/auth/reset-password', (req, res) => {
-    const { username, newPassword } = req.body;
+    const { username, newPassword, phone, otpToken } = req.body;
     if (!username || !newPassword) return err(res, 'Username and new password required.');
     if (newPassword.length < 4)    return err(res, 'Password must be at least 4 characters.');
+    if (!phone || !otpToken)       return err(res, 'Phone verification is required.');
 
-    const user = db.prepare('SELECT id FROM users WHERE username = ?').get(username);
+    // Verify OTP token
+    if (!validateToken(otpToken, phone)) {
+      return err(res, 'Phone not verified. Please complete OTP verification.', 403);
+    }
+
+    const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
     if (!user) return err(res, 'Username not found.', 404);
+    if (user.phone !== phone) return err(res, 'Phone number does not match the account.', 403);
 
     db.prepare('UPDATE users SET password = ? WHERE username = ?').run(newPassword, username);
     send(res, { message: 'Password reset successfully.' });

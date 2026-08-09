@@ -92,14 +92,26 @@ export function AppProvider({ children }) {
     setInvoices([]);
   };
 
-  const register = (username, password, name, phone) =>
-    apiFetch('/auth/register', { method: 'POST', body: { username, password, name, phone } });
+  const sendOtp = (phone) =>
+    apiFetch('/auth/send-otp', { method: 'POST', body: { phone } });
+
+  const verifyOtp = (phone, otp) =>
+    apiFetch('/auth/verify-otp', { method: 'POST', body: { phone, otp } });
+
+  const register = (username, password, name, phone, otpToken) =>
+    apiFetch('/auth/register', { method: 'POST', body: { username, password, name, phone, otpToken } });
 
   const changePassword = (oldPassword, newPassword) =>
     apiFetch('/auth/change-password', {
       method: 'PUT',
       body: { username: user?.username, oldPassword, newPassword }
     });
+
+  const forgotSendOtp = (username, phone) =>
+    apiFetch('/auth/forgot-send-otp', { method: 'POST', body: { username, phone } });
+
+  const resetPassword = (username, newPassword, phone, otpToken) =>
+    apiFetch('/auth/reset-password', { method: 'PUT', body: { username, newPassword, phone, otpToken } });
 
   // ── Inventory actions ──
   const addInventoryItem = async (name, price, qty) => {
@@ -142,7 +154,7 @@ export function AppProvider({ children }) {
 
   return (
     <AppContext.Provider value={{
-      user, login, logout, register, changePassword,
+      user, login, logout, register, sendOtp, verifyOtp, changePassword, forgotSendOtp, resetPassword,
       inventory, fetchInventory, addInventoryItem, updateInventoryItem, deleteInventoryItem,
       invoices,  fetchInvoices, saveInvoice, deleteInvoice, fetchReport,
       loading, setLoading,

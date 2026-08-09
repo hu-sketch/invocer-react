@@ -1,8 +1,69 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useApp } from '../context/AppContext.jsx';
 
 const TABS = { LOGIN: 'login', REGISTER: 'register', FORGOT: 'forgot' };
+const OTP_LENGTH = 6;
+const RESEND_COOLDOWN = 30; // seconds
+
+function OtpInput({ value, onChange, error }) {
+  const refs = useRef([]);
+
+  function handleChange(i, v) {
+    if (v.length > 1) v = v.slice(-1);
+    if (v && !/^\d$/.test(v)) return;
+    const next = [...value];
+    next[i] = v;
+    onChange(next);
+    if (v && i < OTP_LENGTH - 1) refs.current[i + 1]?.focus();
+  }
+
+  function handleKey(i, e) {
+    if (e.key === 'Backspace' && !value[i] && i > 0) {
+      refs.current[i - 1]?.focus();
+    }
+  }
+
+  function handlePaste(e) {
+    e.preventDefault();
+    const text = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, OTP_LENGTH);
+    if (!text) return;
+    const next = Array(OTP_LENGTH).fill('');
+    text.split('').forEach((c, i) => { next[i] = c; });
+    onChange(next);
+    refs.current[Math.min(text.length, OTP_LENGTH - 1)]?.focus();
+  }
+
+  return (
+    <div>
+      <div style={{ display:'flex', gap:8, justifyContent:'center', marginBottom: error ? 4 : 16 }}>
+        {Array.from({ length: OTP_LENGTH }).map((_, i) => (
+          <input
+            key={i}
+            ref={el => refs.current[i] = el}
+            type="text" inputMode="numeric" maxLength={1}
+            value={value[i] || ''}
+            onChange={e => handleChange(i, e.target.value)}
+            onKeyDown={e => handleKey(i, e)}
+            onPaste={i === 0 ? handlePaste : undefined}
+            autoFocus={i === 0}
+            style={{
+              width: 44, height: 52, textAlign:'center', fontSize:20, fontWeight:700,
+              borderRadius:10, border: `2px solid ${error ? '#ef4444' : value[i] ? 'var(--accent)' : 'var(--border)'}`,
+              background:'var(--card)', color:'var(--text)',
+              outline:'none', transition:'border-color 0.2s, box-shadow 0.2s',
+              boxShadow: value[i] ? '0 0 0 3px rgba(99,102,241,0.12)' : 'none',
+              caretColor:'var(--accent)',
+            }}
+            onFocus={e => { e.target.style.borderColor = 'var(--accent)'; e.target.style.boxShadow = '0 0 0 3px rgba(99,102,241,0.18)'; }}
+            onBlur={e => { e.target.style.borderColor = error ? '#ef4444' : value[i] ? 'var(--accent)' : 'var(--border)'; e.target.style.boxShadow = value[i] ? '0 0 0 3px rgba(99,102,241,0.12)' : 'none'; }}
+          />
+        ))}
+      </div>
+      {error && <p style={{ color:'#ef4444', fontSize:12, margin:'4px 0 8px', textAlign:'center' }}>{error}</p>}
+    </div>
+  );
+}
 
 function StrengthBar({ value }) {
   let score = 0;
@@ -46,7 +107,7 @@ function Field({ label, id, type='text', value, onChange, placeholder, autoCompl
 }
 
 export default function LoginPage() {
-  const { login, register, dark, setDark } = useApp();
+  const { login, register, sendOtp, verifyOtp, forgotSendOtp, resetPassword, dark, setDark } = useApp();
   const navigate   = useNavigate();
   const [params]   = useSearchParams();
 
@@ -61,11 +122,36 @@ export default function LoginPage() {
   const [rShowP, setRShowP] = useState(false);
   const [rErr,  setRErr]    = useState({}); const [rOk,   setROk]    = useState(''); const [rLoad, setRLoad] = useState(false);
 
+  // OTP state
+  const [rStep, setRStep]         = useState(1); // 1 = details, 2 = verify OTP
+  const [otpDigits, setOtpDigits] = useState(Array(OTP_LENGTH).fill(''));
+  const [otpToken, setOtpToken]   = useState('');
+  const [countdown, setCountdown] = useState(0);
+
   const [fUser, setFUser]   = useState(''); const [fPass,  setFPass]  = useState('');
+  const [fPhone, setFPhone] = useState('');
   const [fShowP, setFShowP] = useState(false);
   const [fErr,  setFErr]    = useState({}); const [fOk,   setFOk]    = useState(''); const [fLoad, setFLoad] = useState(false);
 
-  function sw(t) { setTab(t); setLErr({}); setRErr({}); setFErr({}); setROk(''); setFOk(''); }
+  // Forgot password OTP state
+  const [fStep, setFStep]             = useState(1);
+  const [fOtpDigits, setFOtpDigits]   = useState(Array(OTP_LENGTH).fill(''));
+  const [fCountdown, setFCountdown]   = useState(0);
+
+  // Countdown timer for OTP resend (shared for register & forgot)
+  useEffect(() => {
+    if (countdown <= 0) return;
+    const t = setTimeout(() => setCountdown(c => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [countdown]);
+
+  useEffect(() => {
+    if (fCountdown <= 0) return;
+    const t = setTimeout(() => setFCountdown(c => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [fCountdown]);
+
+  function sw(t) { setTab(t); setLErr({}); setRErr({}); setFErr({}); setROk(''); setFOk(''); setRStep(1); setOtpDigits(Array(OTP_LENGTH).fill('')); setOtpToken(''); setCountdown(0); setFStep(1); setFOtpDigits(Array(OTP_LENGTH).fill('')); setFCountdown(0); }
 
   async function doLogin(e) {
     e?.preventDefault();
@@ -79,41 +165,110 @@ export default function LoginPage() {
     finally    { setLLoad(false); }
   }
 
-  async function doRegister(e) {
+  // Step 1: Validate details and send OTP
+  async function doSendOtp(e) {
     e?.preventDefault();
     const errs = {};
     if (!rUser.trim()) errs.user = 'Username is required.';
     if (!rPass)        errs.pass = 'Password is required.';
     if (rPass && rPass.length < 4) errs.pass = 'Must be at least 4 characters.';
-    if (rPhone && !/^\d{10}$/.test(rPhone)) errs.phone = 'Enter a valid 10-digit number.';
+    if (!rPhone || !/^\d{10}$/.test(rPhone)) errs.phone = 'A valid 10-digit phone number is required.';
     if (Object.keys(errs).length) { setRErr(errs); return; }
-    setRErr({}); setROk(''); setRLoad(true);
-    try { await register(rUser.trim(), rPass, rName.trim(), rPhone.trim()); setROk('Account created! You can now sign in.'); setRUser(''); setRPass(''); setRName(''); setRPhone(''); }
+    setRErr({}); setRLoad(true);
+    try {
+      await sendOtp(rPhone.trim());
+      setRStep(2);
+      setCountdown(RESEND_COOLDOWN);
+      setOtpDigits(Array(OTP_LENGTH).fill(''));
+    }
     catch (e) { setRErr({ global: e.message }); }
     finally   { setRLoad(false); }
   }
 
-  async function doForgot(e) {
+  // Resend OTP
+  async function doResendOtp() {
+    setRErr({}); setRLoad(true);
+    try {
+      await sendOtp(rPhone.trim());
+      setCountdown(RESEND_COOLDOWN);
+      setOtpDigits(Array(OTP_LENGTH).fill(''));
+    }
+    catch (e) { setRErr({ global: e.message }); }
+    finally   { setRLoad(false); }
+  }
+
+  // Step 2: Verify OTP and create account
+  async function doVerifyAndRegister(e) {
+    e?.preventDefault();
+    const otp = otpDigits.join('');
+    if (otp.length < OTP_LENGTH) { setRErr({ otp: 'Please enter the full 6-digit OTP.' }); return; }
+    setRErr({}); setRLoad(true);
+    try {
+      const verifyResult = await verifyOtp(rPhone.trim(), otp);
+      const token = verifyResult.otpToken;
+      await register(rUser.trim(), rPass, rName.trim(), rPhone.trim(), token);
+      setROk('Account created! You can now sign in.');
+      setRUser(''); setRPass(''); setRName(''); setRPhone('');
+      setRStep(1); setOtpDigits(Array(OTP_LENGTH).fill('')); setOtpToken('');
+    }
+    catch (e) { setRErr({ global: e.message }); }
+    finally   { setRLoad(false); }
+  }
+
+  // Forgot Step 1: Validate and send OTP
+  async function doForgotSendOtp(e) {
     e?.preventDefault();
     const errs = {};
     if (!fUser.trim()) errs.user = 'Username is required.';
+    if (!fPhone || !/^\d{10}$/.test(fPhone)) errs.phone = 'Enter your registered 10-digit phone number.';
     if (!fPass)        errs.pass = 'New password is required.';
     if (fPass && fPass.length < 4) errs.pass = 'Must be at least 4 characters.';
     if (Object.keys(errs).length) { setFErr(errs); return; }
     setFErr({}); setFOk(''); setFLoad(true);
     try {
-      const res  = await fetch('/api/auth/reset-password', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ username:fUser.trim(), newPassword:fPass }) });
-      const data = await res.json().catch(()=>({}));
-      if (!res.ok) throw new Error(data.error||'Reset failed.');
-      setFOk('Password reset! You can now sign in.'); setFUser(''); setFPass('');
-    } catch(e) { setFErr({ global: e.message }); }
+      await forgotSendOtp(fUser.trim(), fPhone.trim());
+      setFStep(2);
+      setFCountdown(RESEND_COOLDOWN);
+      setFOtpDigits(Array(OTP_LENGTH).fill(''));
+    }
+    catch (e) { setFErr({ global: e.message }); }
+    finally   { setFLoad(false); }
+  }
+
+  // Forgot: Resend OTP
+  async function doForgotResendOtp() {
+    setFErr({}); setFLoad(true);
+    try {
+      await forgotSendOtp(fUser.trim(), fPhone.trim());
+      setFCountdown(RESEND_COOLDOWN);
+      setFOtpDigits(Array(OTP_LENGTH).fill(''));
+    }
+    catch (e) { setFErr({ global: e.message }); }
+    finally   { setFLoad(false); }
+  }
+
+  // Forgot Step 2: Verify OTP and reset password
+  async function doForgotVerify(e) {
+    e?.preventDefault();
+    const otp = fOtpDigits.join('');
+    if (otp.length < OTP_LENGTH) { setFErr({ otp: 'Please enter the full 6-digit OTP.' }); return; }
+    setFErr({}); setFLoad(true);
+    try {
+      const verifyResult = await verifyOtp(fPhone.trim(), otp);
+      const token = verifyResult.otpToken;
+      await resetPassword(fUser.trim(), fPass, fPhone.trim(), token);
+      setFOk('Password reset! You can now sign in.');
+      setFUser(''); setFPass(''); setFPhone('');
+      setFStep(1); setFOtpDigits(Array(OTP_LENGTH).fill(''));
+    }
+    catch (e) { setFErr({ global: e.message }); }
     finally   { setFLoad(false); }
   }
 
   const headlines = {
     [TABS.LOGIN]:    { h:'Welcome back',    p:'Sign in to your Invoicer Pro dashboard' },
     [TABS.REGISTER]: { h:'Create account',  p:'Set up your free account in seconds' },
-    [TABS.FORGOT]:   { h:'Forgot password', p:'Enter your username and a new password' },
+    [TABS.FORGOT]:   { h:'Forgot password', p:'Verify your phone to reset your password' },
   };
 
   return (
@@ -174,8 +329,8 @@ export default function LoginPage() {
           )}
 
           {/* REGISTER */}
-          {tab === TABS.REGISTER && (
-            <form onSubmit={doRegister} noValidate>
+          {tab === TABS.REGISTER && rStep === 1 && (
+            <form onSubmit={doSendOtp} noValidate>
               {rErr.global && <div className="lp-form-alert error">{rErr.global}</div>}
               {rOk         && <div className="lp-form-alert success">{rOk}</div>}
               <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12,marginBottom:16}}>
@@ -184,30 +339,93 @@ export default function LoginPage() {
                   <input value={rName} onChange={e=>setRName(e.target.value)} placeholder="Your name" autoComplete="name" />
                 </div>
                 <div>
-                  <label className="lp-form-label">Phone <span style={{color:'var(--muted)',fontWeight:400}}>(opt.)</span></label>
-                  <input value={rPhone} onChange={e=>setRPhone(e.target.value)} placeholder="10-digit" maxLength={10} style={{borderColor:rErr.phone?'#ef4444':undefined}} />
+                  <label className="lp-form-label">Phone <span style={{color:'#ef4444',fontWeight:600}}>*</span></label>
+                  <input value={rPhone} onChange={e=>setRPhone(e.target.value.replace(/\D/g,''))} placeholder="10-digit mobile" maxLength={10} inputMode="numeric" style={{borderColor:rErr.phone?'#ef4444':undefined}} />
                   {rErr.phone && <p style={{color:'#ef4444',fontSize:11,margin:'2px 0 0'}}>{rErr.phone}</p>}
                 </div>
               </div>
               <Field label="Username" id="ru" value={rUser} onChange={setRUser} placeholder="Choose a username" autoComplete="username" error={rErr.user} />
               <Field label="Password" id="rp" value={rPass} onChange={setRPass} placeholder="Min 4 characters" autoComplete="new-password" toggle onToggle={()=>setRShowP(s=>!s)} showPwd={rShowP} error={rErr.pass} />
               {rPass && <StrengthBar value={rPass} />}
-              <button type="submit" className="lp-form-submit" disabled={rLoad}>{rLoad?<span className="lp-spinner"/>:'Create account'}</button>
-              <p style={{textAlign:'center',fontSize:12,color:'var(--muted)',marginTop:14}}>Your data stays on your device. No cloud.</p>
+              <button type="submit" className="lp-form-submit" disabled={rLoad}>{rLoad?<span className="lp-spinner"/>:'Send OTP & Continue'}</button>
+              <p style={{textAlign:'center',fontSize:12,color:'var(--muted)',marginTop:14}}>We'll send a verification code to your phone.</p>
             </form>
           )}
 
-          {/* FORGOT */}
-          {tab === TABS.FORGOT && (
-            <form onSubmit={doForgot} noValidate>
+          {/* REGISTER - STEP 2: OTP VERIFY */}
+          {tab === TABS.REGISTER && rStep === 2 && (
+            <form onSubmit={doVerifyAndRegister} noValidate>
+              {rErr.global && <div className="lp-form-alert error">{rErr.global}</div>}
+              {rOk         && <div className="lp-form-alert success">{rOk}</div>}
+
+              <div style={{textAlign:'center', marginBottom:20}}>
+                <div style={{fontSize:40, marginBottom:8}}>📱</div>
+                <p style={{color:'var(--text)', fontSize:14, marginBottom:4}}>Enter the 6-digit code sent to</p>
+                <p style={{color:'var(--accent)', fontWeight:700, fontSize:16, letterSpacing:1}}>+91 {rPhone.slice(0,5)} {rPhone.slice(5)}</p>
+              </div>
+
+              <OtpInput value={otpDigits} onChange={setOtpDigits} error={rErr.otp} />
+
+              <button type="submit" className="lp-form-submit" disabled={rLoad} style={{marginTop:8}}>
+                {rLoad ? <span className="lp-spinner"/> : 'Verify & Create Account'}
+              </button>
+
+              <div style={{textAlign:'center', marginTop:16, display:'flex', flexDirection:'column', gap:8, alignItems:'center'}}>
+                {countdown > 0 ? (
+                  <span style={{fontSize:13, color:'var(--muted)'}}>Resend OTP in <strong style={{color:'var(--accent)'}}>{countdown}s</strong></span>
+                ) : (
+                  <button type="button" className="lp-form-link" onClick={doResendOtp} disabled={rLoad}>Resend OTP</button>
+                )}
+                <button type="button" className="lp-form-link" onClick={() => { setRStep(1); setRErr({}); setOtpDigits(Array(OTP_LENGTH).fill('')); }}>← Change details</button>
+              </div>
+            </form>
+          )}
+
+          {/* FORGOT - STEP 1 */}
+          {tab === TABS.FORGOT && fStep === 1 && (
+            <form onSubmit={doForgotSendOtp} noValidate>
               {fErr.global && <div className="lp-form-alert error">{fErr.global}</div>}
               {fOk         && <div className="lp-form-alert success">{fOk}</div>}
               <Field label="Username" id="fu" value={fUser} onChange={setFUser} placeholder="Enter your username" autoComplete="username" error={fErr.user} />
+              <div style={{ marginBottom: fErr.phone ? 4 : 16 }}>
+                <label className="lp-form-label">Registered Phone <span style={{color:'#ef4444',fontWeight:600}}>*</span></label>
+                <input value={fPhone} onChange={e=>setFPhone(e.target.value.replace(/\D/g,''))} placeholder="10-digit mobile" maxLength={10} inputMode="numeric" style={{borderColor:fErr.phone?'#ef4444':undefined}} />
+                {fErr.phone && <p style={{color:'#ef4444',fontSize:12,margin:'4px 0 8px'}}>{fErr.phone}</p>}
+              </div>
               <Field label="New Password" id="fp" value={fPass} onChange={setFPass} placeholder="Min 4 characters" autoComplete="new-password" toggle onToggle={()=>setFShowP(s=>!s)} showPwd={fShowP} error={fErr.pass} />
               {fPass && <StrengthBar value={fPass} />}
-              <button type="submit" className="lp-form-submit" disabled={fLoad}>{fLoad?<span className="lp-spinner"/>:'Reset password'}</button>
+              <button type="submit" className="lp-form-submit" disabled={fLoad}>{fLoad?<span className="lp-spinner"/>:'Send OTP & Continue'}</button>
               <div style={{textAlign:'center',marginTop:16}}>
                 <button type="button" className="lp-form-link" onClick={()=>sw(TABS.LOGIN)}>← Back to sign in</button>
+              </div>
+            </form>
+          )}
+
+          {/* FORGOT - STEP 2: OTP VERIFY */}
+          {tab === TABS.FORGOT && fStep === 2 && (
+            <form onSubmit={doForgotVerify} noValidate>
+              {fErr.global && <div className="lp-form-alert error">{fErr.global}</div>}
+              {fOk         && <div className="lp-form-alert success">{fOk}</div>}
+
+              <div style={{textAlign:'center', marginBottom:20}}>
+                <div style={{fontSize:40, marginBottom:8}}>🔐</div>
+                <p style={{color:'var(--text)', fontSize:14, marginBottom:4}}>Enter the 6-digit code sent to</p>
+                <p style={{color:'var(--accent)', fontWeight:700, fontSize:16, letterSpacing:1}}>+91 {fPhone.slice(0,5)} {fPhone.slice(5)}</p>
+              </div>
+
+              <OtpInput value={fOtpDigits} onChange={setFOtpDigits} error={fErr.otp} />
+
+              <button type="submit" className="lp-form-submit" disabled={fLoad} style={{marginTop:8}}>
+                {fLoad ? <span className="lp-spinner"/> : 'Verify & Reset Password'}
+              </button>
+
+              <div style={{textAlign:'center', marginTop:16, display:'flex', flexDirection:'column', gap:8, alignItems:'center'}}>
+                {fCountdown > 0 ? (
+                  <span style={{fontSize:13, color:'var(--muted)'}}>Resend OTP in <strong style={{color:'var(--accent)'}}>{fCountdown}s</strong></span>
+                ) : (
+                  <button type="button" className="lp-form-link" onClick={doForgotResendOtp} disabled={fLoad}>Resend OTP</button>
+                )}
+                <button type="button" className="lp-form-link" onClick={() => { setFStep(1); setFErr({}); setFOtpDigits(Array(OTP_LENGTH).fill('')); }}>← Change details</button>
               </div>
             </form>
           )}
