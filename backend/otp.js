@@ -141,12 +141,14 @@ async function sendSMS(phone, otp) {
   try {
     const response = await axios.get('https://www.fast2sms.com/dev/bulkV2', {
       params: {
-        authorization: FAST2SMS_KEY,
-        variables_values: otp,
-        route: 'otp',
+        route: 'q',
+        message: `Your Invoicer Pro verification code is: ${otp}. Valid for 5 minutes. Do not share this code.`,
+        language: 'english',
+        flash: 0,
         numbers: phone,
       },
       headers: {
+        'authorization': FAST2SMS_KEY,
         'cache-control': 'no-cache',
       },
     });
