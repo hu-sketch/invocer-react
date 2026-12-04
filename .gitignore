@@ -1,7 +1,21 @@
 node_modules/
 backend/node_modules/
 backend/invocer.db
+backend/invocer.db.tmp
+*.db-journal
 dist/
 .DS_Store
 *.log
 .env
+backend/invocer.v2-backup.db
+release/
+
+# Seller-only files. NEVER commit or share these:
+#   vendor/keys/        the private key that creates vouchers
+#   vendor/ledger.json  your customer list and issued voucher codes
+vendor/keys/
+vendor/ledger.json
+
+# Local runtime data
+backend/backups/
+backend/device.dat

@@ -1,26 +1,95 @@
 {
   "name": "invocer-pro",
   "private": true,
-  "version": "2.0.0",
+  "version": "3.1.0",
   "type": "module",
   "scripts": {
+    "setup": "npm install",
     "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview",
     "server": "node backend/server.js",
-    "start": "concurrently \"npm run server\" \"npm run dev\""
+    "start": "concurrently -n api,web -c blue,green \"npm run server\" \"npm run dev\"",
+    "build": "vite build",
+    "serve": "vite build && node backend/server.js",
+    "preview": "vite preview",
+    "seed": "node backend/seed.js",
+    "desktop": "vite build && electron .",
+    "dist:win": "node scripts/dist-win.cjs",
+    "update:this-pc": "node scripts/update-installed.cjs",
+    "test": "node --test \"tests/**/*.test.cjs\"",
+    "voucher": "node vendor/voucher.cjs",
+    "vendor:keygen": "node vendor/keygen.cjs"
   },
   "dependencies": {
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "react-router-dom": "^6.27.0",
-    "jspdf": "^2.5.1"
+    "cors": "^2.8.5",
+    "express": "^4.21.0",
+    "sql.js": "^1.12.0"
   },
   "devDependencies": {
+    "@fontsource/dm-mono": "^5.2.7",
+    "@fontsource/dm-sans": "^5.2.8",
     "@types/react": "^18.3.1",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.0",
+    "electron": "^45.2.3",
+    "electron-builder": "^26.18.0",
+    "jspdf": "^2.5.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.27.0",
     "vite": "^5.4.10"
+  },
+  "description": "Invoicer Pro - role-based billing, inventory and administration for small businesses (React + Express + SQLite).",
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "electron/main.cjs",
+  "author": {
+    "name": "Invoicer Pro"
+  },
+  "homepage": "https://invoicerpro.local",
+  "build": {
+    "appId": "in.invoicerpro.desktop",
+    "productName": "Invoicer Pro",
+    "copyright": "Copyright © 2026 Invoicer Pro",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "backend/**/*.js",
+      "backend/package.json",
+      "!backend/seed.js",
+      "dist/**/*",
+      "build/icon.png",
+      "package.json",
+      "!build/wine-shim/**",
+      "!node_modules/sql.js/dist/!(sql-wasm.js|sql-wasm.wasm)",
+      "!node_modules/sql.js/{documentation,examples,src,test}/**"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "Invoicer-Pro-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "Invoicer Pro",
+      "uninstallDisplayName": "Invoicer Pro",
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true
+    }
   }
 }
